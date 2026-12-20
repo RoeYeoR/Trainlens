@@ -1,91 +1,89 @@
 # TrainLens
 
-**Your training data, explained.** TrainLens connects to Strava and wearable data, normalizes
-everything into one model, and gives you an AI coach that answers questions about your
-training and writes a daily story. Every number the coach states comes from a tool call
-against your own data.
+**Your training data, explained.** TrainLens pulls activities from Strava and data from
+wearables, cleans and combines them, and explains what they mean: how hard you've been
+training, how your body is responding, and what changed.
+
+### ▶ [Live demo](https://trainlens-55010716051.europe-west1.run.app)
+
+![TrainLens dashboard](docs/dashboard.jpg)
+
+## Try it
+
+The demo runs on a simulated athlete: six weeks of runs and rides from a fake Strava, plus
+daily resting heart rate, HRV and sleep from a fake wearable. The last week contains a
+training spike, so there is something to discover.
+
+**1. Read the dashboard.**
+[Open the demo](https://trainlens-55010716051.europe-west1.run.app). The top row compares
+this week with last week. **Load ratio** compares your last 7 days of training with your
+last 28 days: 0.8-1.3 is the sweet spot, above 1.5 means injury risk. The demo athlete is at
+**1.63**. **Signals this week** shows how the body reacted: resting heart rate up 5-7 bpm
+over their own baseline, HRV down, short sleep. Each session in the table carries the real
+weather at its start time.
+
+**2. Break it on purpose.**
+Real integrations fail. Tick any of the boxes in the header, click **Run simulator**, then
+open [`/api/health`](https://trainlens-55010716051.europe-west1.run.app/api/health) to see
+how the pipeline handled it:
+
+| Tick this | What the "API" does | What you should see |
+|---|---|---|
+| **duplicate webhooks** | Delivers every event twice | `duplicate: 32` in the run result, and still one copy of each session |
+| **429s** | Rate-limits the next requests | Requests wait for `Retry-After` and retry; nothing is lost |
+| **schema drift** | Renames the `distance` field without notice | Sessions go to `deadLetters` with a clear error; no bad data is saved |
+
+The simulator can run once every 30 seconds.
+
+**3. Ask the coach.** *(being enabled on the public demo)*
+Ask in plain language: *"Why do I feel tired this week?"*, *"Compare this week with last
+week"*. The coach answers from your data only: every number it gives comes from a tool
+that queries the stored sessions, load and wellness signals.
+
+**4. Connect your own Strava.** *(coming soon)*
+**Connect Strava** imports your last 60 days. New activities then arrive automatically via
+Strava's webhooks.
+
+## How it works
 
 ```
  Strava ──webhook──▶ /webhooks/strava ─ validate · dedupe · ack < 2s ─┐
  Strava ◀──OAuth─── /auth/strava (backfill 60 days)                    ▼
  Wearable / simulator ─────────────────────────────────────────▶  job queue  ──▶ worker
                                                                 (retries, DLQ)    │ fetch (429/5xx backoff,
-                                                                                  │ token refresh) → zod
+                                                                                  │ token refresh) → validate
  Open-Meteo ◀── weather enrichment (optional, cached) ────────────────────────────┤ normalize → enrich
                                                                                   ▼
- Web dashboard ◀── /api/summary ── analytics (load, ACWR, anomalies) ◀──── Firestore / memory store
- Chat ─────────▶ /api/chat ─────── Claude tool-calling agent ─────────────────────┘
+ Dashboard ◀── /api/summary ── analytics (load, ACWR, anomalies) ◀──── Firestore
+ Chat ─────▶ /api/chat ─────── Claude tool-calling agent ──────────────┘
  Cloud Scheduler ▶ /jobs/daily-story
 ```
 
-## What's interesting here
+TypeScript · Node.js · Express · Firestore · Cloud Run · Claude API (tool use) · Strava API
+(OAuth, webhooks) · Open-Meteo · Zod · Vitest
 
-- **Integrations that fail.** `fetchWithRetry` backs off exponentially with full jitter,
-  honours `Retry-After`, and never retries a 4xx that won't change. Strava's rate-limit
-  headers are tracked and exposed in `/api/health`.
-- **Webhooks done properly.** Validate, dedupe by a content-derived idempotency key
-  (atomic `create()` in Firestore), enqueue, and ack fast. The worker re-fetches the
-  activity rather than trusting the event payload. App deauthorization revokes stored tokens.
-- **OAuth lifecycle.** State parameter for CSRF, token refresh with rotation, retry once on
-  401, and a single-flight refresh so concurrent workers don't race
-  (see [docs/bugs.md](docs/bugs.md)).
-- **Schema drift is caught, not stored.** Every provider payload is parsed with zod. An
-  unannounced field rename goes to the dead-letter queue immediately, with no retries and
-  no NaNs in the database.
-- **Analytics on the athlete's own baseline.** Training load (TRIMP), acute:chronic ratio,
-  and resting-HR / HRV / sleep anomalies compared with the previous 21 days.
-- **An agent that can't make numbers up.** Claude uses typed tools (`get_period_summary`,
-  `compare_periods`, `get_training_load`, `find_anomalies`, ...) through the Anthropic SDK
-  tool runner.
-- **Fault-injecting simulator.** A fake Strava API and wearable produce 6 weeks of
-  realistic data, including a training spike. You can inject 429s, 503s, duplicate
-  webhooks, schema drift and expired tokens to watch the pipeline handle them.
+- **Built for APIs that fail.** Retries back off exponentially with jitter and honour
+  `Retry-After`; a 4xx that will never succeed is not retried. Strava's rate-limit usage is
+  tracked and shown in `/api/health`.
+- **Webhooks handled safely.** Each event is validated, deduplicated with an atomic
+  Firestore write, queued, and acknowledged fast. The worker re-fetches the activity
+  instead of trusting the event payload. If an athlete revokes access, their tokens are
+  deleted.
+- **OAuth lifecycle.** CSRF state, token refresh with rotation, one retry on 401, and a
+  single-flight refresh so parallel workers can't race. That race was a real bug, written
+  up in [docs/bugs.md](docs/bugs.md).
+- **Schema changes are caught, not stored.** Every provider payload is parsed with Zod. An
+  unannounced field change goes to the dead-letter queue instead of the database.
+- **Your baseline, not the population's.** Anomalies are measured against the athlete's own
+  previous 21 days. 55 bpm is normal for one person and a warning sign for another.
+- **A coach that can't invent numbers.** Claude answers through typed tools
+  (`get_period_summary`, `compare_periods`, `get_training_load`, `find_anomalies`, ...).
 
-## Run it locally
+## Development
 
 ```bash
-npm install
-cp .env.example .env          # Strava keys are optional for the simulator
-npm run dev                   # http://localhost:8080
+npm install && cp .env.example .env && npm run dev   # http://localhost:8080
+npm test                                             # retries, dedupe, DLQ, token race, metrics
 ```
 
-Click **Run simulator**, tick fault boxes to inject failures, then open `/api/health`.
-For the AI coach, set `ANTHROPIC_API_KEY` in `.env`.
-
-```bash
-npm test                      # retry/backoff, dedupe, DLQ, token-refresh race, metrics
-```
-
-## Deploy to Cloud Run
-
-```bash
-gcloud run deploy trainlens --source . --region europe-west1 --allow-unauthenticated \
-  --set-env-vars STORE=firestore,PUBLIC_BASE_URL=https://<service-url> \
-  --set-secrets ANTHROPIC_API_KEY=anthropic-key:latest,STRAVA_CLIENT_SECRET=strava-secret:latest,JOBS_TOKEN=jobs-token:latest
-gcloud scheduler jobs create http daily-story --schedule "0 21 * * *" \
-  --uri https://<service-url>/jobs/daily-story --http-method POST \
-  --headers "Authorization=Bearer <JOBS_TOKEN>,Content-Type=application/json" --message-body '{"user":"demo"}'
-```
-
-Then register the Strava push subscription to `https://<service-url>/webhooks/strava`
-and set `STRAVA_SUBSCRIPTION_ID`.
-
-## Layout
-
-```
-src/providers/strava     OAuth client, webhook handler, zod normalizer
-src/providers/weather    Open-Meteo enrichment
-src/providers/simulator  fake Strava + wearable with fault injection
-src/ingest               job queue (retries, dead-letter queue) and worker
-src/store                Store interface, Firestore and in-memory implementations
-src/analytics            training load, ACWR, anomaly detection
-src/agent                Claude coach and its tools
-```
-
-## Roadmap
-
-- Move the in-process queue behind Pub/Sub push (same handler contract) so ingestion
-  scales independently of the API.
-- Firestore lease around token refresh, for multi-instance safety.
-- A second wearable provider (e.g. Oura or Withings) to prove the adapter boundary.
-- Flutter mobile client.
+Deployment notes: [docs/deploy.md](docs/deploy.md).
