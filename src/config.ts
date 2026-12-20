@@ -11,7 +11,9 @@ export const config = {
   publicBaseUrl: env("PUBLIC_BASE_URL", "http://localhost:8080"),
   store: env("STORE", "memory") as "memory" | "firestore",
   memoryStoreFile: process.env.MEMORY_STORE_FILE, // optional JSON persistence for local dev
-  jobsToken: env("JOBS_TOKEN", "dev-jobs-token"), // shared secret for Cloud Scheduler -> /jobs/*
+  // Shared secret for Cloud Scheduler -> /jobs/*. Trimmed: secrets created from a shell often end in a newline.
+  jobsToken: env("JOBS_TOKEN", "dev-jobs-token").trim(),
+  simCooldownMs: Number(env("SIM_COOLDOWN_MS", "0")), // throttle the public /sim/run endpoint in production
   strava: {
     clientId: process.env.STRAVA_CLIENT_ID ?? "",
     clientSecret: process.env.STRAVA_CLIENT_SECRET ?? "",

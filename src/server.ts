@@ -137,10 +137,16 @@ const SimRun = z.object({
     .default({}),
 });
 
+let lastSimRun = 0;
 app.post(
   "/sim/run",
   wrap(async (req, res) => {
     const { days, faults } = SimRun.parse(req.body ?? {});
+    if (Date.now() - lastSimRun < config.simCooldownMs) {
+      res.status(429).set("retry-after", String(Math.ceil(config.simCooldownMs / 1000))).json({ error: "simulator is cooling down, try again shortly" });
+      return;
+    }
+    lastSimRun = Date.now();
     const userId = "demo";
     Object.assign(simState.faults, {
       rateLimitNext: 0,
