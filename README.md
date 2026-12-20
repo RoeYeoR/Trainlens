@@ -35,10 +35,13 @@ how the pipeline handled it:
 
 The simulator can run once every 30 seconds.
 
-**3. Ask the coach.** *(being enabled on the public demo)*
+**3. Ask the coach.**
 Ask in plain language: *"Why do I feel tired this week?"*, *"Compare this week with last
 week"*. The coach answers from your data only: every number it gives comes from a tool
-that queries the stored sessions, load and wellness signals.
+that queries the stored sessions, load and wellness signals. The public demo allows 10
+questions per visitor every 10 minutes.
+
+![The coach explaining a tired week from the data](docs/coach.jpg)
 
 **4. Connect your own Strava.** *(coming soon)*
 **Connect Strava** imports your last 60 days. New activities then arrive automatically via
@@ -78,6 +81,9 @@ TypeScript · Node.js · Express · Firestore · Cloud Run · Claude API (tool u
   previous 21 days. 55 bpm is normal for one person and a warning sign for another.
 - **A coach that can't invent numbers.** Claude answers through typed tools
   (`get_period_summary`, `compare_periods`, `get_training_load`, `find_anomalies`, ...).
+- **A public AI endpoint with a cost ceiling.** Chat is limited per visitor and capped per
+  day, and if the AI provider refuses (credits, overload) the visitor gets a clear message
+  while the rest of the dashboard keeps working.
 
 ## Development
 

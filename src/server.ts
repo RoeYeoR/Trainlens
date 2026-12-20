@@ -9,6 +9,7 @@ import { findAnomalies, periodSummary, trainingLoad } from "./analytics/metrics.
 import { config } from "./config.js";
 import { createJobHandler } from "./ingest/pipeline.js";
 import { InProcessQueue } from "./ingest/queue.js";
+import { RateLimiter } from "./lib/rateLimit.js";
 import { addDays, isoDate, log, logError } from "./lib/util.js";
 import { generateHistory, simState, simulatorRouter, type Faults } from "./providers/simulator/simulator.js";
 import { rateLimitState, StravaClient } from "./providers/strava/client.js";
@@ -55,6 +56,8 @@ queue = new InProcessQueue(handler, store, { concurrency: 4, baseDelayMs: 500 })
 const coach = new Coach(store);
 
 const app = express();
+// Cloud Run sits behind one Google front end that appends the client IP to X-Forwarded-For.
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), "../public")));
 
@@ -256,10 +259,27 @@ const ChatBody = z.object({
     .refine((m) => m.at(-1)?.role === "user", "last message must be from the user"),
 });
 
+const perVisitor = new RateLimiter(config.chatLimits.perVisitor, 10 * 60_000);
+const perDay = new RateLimiter(config.chatLimits.perDay, 24 * 3600_000);
+
 app.post(
   "/api/chat",
   wrap(async (req, res) => {
     const body = ChatBody.parse(req.body);
+    // Every question costs money, so limit each visitor and cap the total per day.
+    const visitorWait = perVisitor.hit(req.ip ?? "unknown");
+    const dayWait = visitorWait ? 0 : perDay.hit("all");
+    if (visitorWait || dayWait) {
+      res
+        .status(429)
+        .set("retry-after", String(Math.ceil((visitorWait || dayWait) / 1000)))
+        .json({
+          error: visitorWait
+            ? "You've asked a lot of questions - try again in a few minutes."
+            : "The demo coach has reached today's question limit. Try again tomorrow.",
+        });
+      return;
+    }
     const reply = await coach.reply(body.user, body.messages);
     res.json({ reply });
   }),
@@ -298,6 +318,12 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     return;
   }
   logError("request failed", { error: err instanceof Error ? err.stack : String(err) });
+  // The AI provider is up but refusing on account grounds (credits, spend limit, overload):
+  // tell the visitor the coach is unavailable instead of a generic 500.
+  if (err instanceof Anthropic.APIError && (/credit balance|spend limit/i.test(err.message) || err.status === 429 || err.status === 529)) {
+    res.status(503).json({ error: "The AI coach is temporarily unavailable. The rest of the dashboard still works." });
+    return;
+  }
   res.status(500).json({ error: "internal error" });
 });
 

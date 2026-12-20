@@ -1,5 +1,8 @@
 import "dotenv/config";
 
+// Secrets created by piping from a shell often end in a newline, which breaks an HTTP header.
+if (process.env.ANTHROPIC_API_KEY) process.env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY.trim();
+
 function env(name: string, fallback?: string): string {
   const value = process.env[name] ?? fallback;
   if (value === undefined) throw new Error(`Missing required env var ${name}`);
@@ -25,6 +28,10 @@ export const config = {
   weather: {
     forecastBase: env("OPEN_METEO_BASE", "https://api.open-meteo.com/v1"),
     archiveBase: env("OPEN_METEO_ARCHIVE_BASE", "https://archive-api.open-meteo.com/v1"),
+  },
+  chatLimits: {
+    perVisitor: Number(env("CHAT_LIMIT_PER_VISITOR", "10")), // questions per visitor per 10 minutes
+    perDay: Number(env("CHAT_LIMIT_PER_DAY", "200")), // questions per day across everyone: a cost ceiling
   },
   ai: {
     model: "claude-opus-5-5",

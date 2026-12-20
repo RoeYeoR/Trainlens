@@ -37,6 +37,13 @@
   #chat form { display:flex; gap:8px; margin-top:10px; }
   #chat input { flex:1; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:6px; }
   .story { white-space:pre-wrap; }
+  .msg.rich { white-space:normal; }
+  .msg.rich .gap { height:8px; }
+  .msg.rich .mdh { font-weight:600; margin-top:4px; }
+  .msg.rich ul.md { margin:4px 0; padding-left:18px; }
+  .msg.rich li.sub { margin-left:16px; list-style:circle; }
+  .msg.rich table.md { border-collapse:collapse; margin:6px 0; font-size:13px; }
+  .msg.rich table.md th, .msg.rich table.md td { border:1px solid var(--line); padding:3px 6px; text-align:left; }
   .muted { color:var(--muted); }
   pre { background:#f1f3f6; padding:8px; border-radius:6px; font-size:12px; overflow:auto; max-height:200px; }
 </style>
@@ -114,6 +121,39 @@ $("runSim").onclick = async () => {
   } finally { b.disabled = false; b.textContent = "Run simulator"; }
 };
 
+// Minimal markdown for coach replies: escape everything first, then add bold, lists and tables.
+function md(src) {
+  const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  const lines = src.split("\n"), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*\|.*\|\s*$/.test(l)) { // table block
+      const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+      i--;
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
+      out.push("<table class='md'>" + body.map((r, k) =>
+        "<tr>" + cells(r).map((c) => k === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join("") + "</tr>").join("") + "</table>");
+    } else if (/^\s*[-*]\s+/.test(l)) { // list block, nested by indent
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) items.push(lines[i++]);
+      i--;
+      out.push("<ul class='md'>" + items.map((it) => {
+        const nested = /^\s{2,}/.test(it);
+        return `<li${nested ? " class='sub'" : ""}>${inline(it.replace(/^\s*[-*]\s+/, ""))}</li>`;
+      }).join("") + "</ul>");
+    } else if (/^#{1,4}\s+/.test(l)) {
+      out.push(`<div class="mdh">${inline(l.replace(/^#+\s+/, ""))}</div>`);
+    } else if (l.trim() === "") {
+      out.push("<div class='gap'></div>");
+    } else {
+      out.push(`<div>${inline(l)}</div>`);
+    }
+  }
+  return out.join("");
+}
+
 $("ask").onsubmit = async (e) => {
   e.preventDefault();
   const q = $("q").value.trim(); if (!q) return;
@@ -125,7 +165,7 @@ $("ask").onsubmit = async (e) => {
   const out = await r.json();
   const text = r.ok ? out.reply : `Error: ${out.error}`;
   if (r.ok) history.push({ role: "assistant", content: text }); else history.pop();
-  $("pending").outerHTML = `<div class="msg assistant">${esc(text)}</div>`;
+  $("pending").outerHTML = r.ok ? `<div class="msg assistant rich">${md(text)}</div>` : `<div class="msg assistant">${esc(text)}</div>`;
   $("log").scrollTop = $("log").scrollHeight;
 };
 
