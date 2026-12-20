@@ -227,7 +227,8 @@ footer { max-width: 1320px; margin: 0 auto; padding: 8px 24px 32px; color: var(-
     <div class="right">
       <span class="who"><span class="avatar" id="avatar">DA</span><span id="who">Demo athlete</span></span>
       <a class="btn sm" href="https://github.com/RoeYeoR/trainlens" target="_blank" rel="noopener" aria-label="Source code on GitHub"><svg class="i"><use href="#i-gh"/></svg><span>Code</span></a>
-      <a class="btn sm primary" href="/auth/strava">Connect Strava</a>
+      <a class="btn sm primary" href="/auth/strava" id="connect">Connect Strava</a>
+      <button class="btn sm" id="logout" hidden>Sign out</button>
     </div>
   </div>
 </header>
@@ -522,6 +523,10 @@ async function ask(q) {
   const node = $("pending"); node.removeAttribute("id");
   if (ok) { node.classList.add("rich"); node.innerHTML = md(text); } else { node.classList.add("err"); node.textContent = text; }
   node.scrollIntoView({ block: "start", behavior: "smooth" });
+}
+if (user !== "demo") {
+  $("connect").hidden = true; $("logout").hidden = false;
+  $("logout").onclick = async () => { await fetch("/auth/logout", { method: "POST" }); location.href = "/"; };
 }
 $("ask").onsubmit = (e) => { e.preventDefault(); ask($("q").value); };
 document.querySelectorAll("#suggest .chip").forEach((c) => c.addEventListener("click", () => ask(c.textContent)));

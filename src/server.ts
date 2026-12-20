@@ -10,6 +10,7 @@ import { config } from "./config.js";
 import { createJobHandler } from "./ingest/pipeline.js";
 import { InProcessQueue } from "./ingest/queue.js";
 import { RateLimiter } from "./lib/rateLimit.js";
+import { readCookie, SESSION_COOKIE, sessionValue, verifySession } from "./lib/session.js";
 import { addDays, isoDate, log, logError } from "./lib/util.js";
 import { generateHistory, simState, simulatorRouter, type Faults } from "./providers/simulator/simulator.js";
 import { rateLimitState, StravaClient } from "./providers/strava/client.js";
@@ -97,9 +98,22 @@ app.get(
     });
     // Backfill the last 60 days in the background; new activities then arrive by webhook.
     await queue.enqueue({ kind: "strava.backfill", userId, afterEpochSec: Math.floor(Date.now() / 1000) - 60 * 86400 });
+    // The signed cookie is what lets this browser - and only this browser - read the account.
+    res.cookie(SESSION_COOKIE, sessionValue(userId, config.sessionSecret), {
+      httpOnly: true,
+      secure: config.publicBaseUrl.startsWith("https://"),
+      sameSite: "lax",
+      maxAge: 30 * 86400_000,
+      path: "/",
+    });
     res.redirect(`/?user=${encodeURIComponent(userId)}`);
   }),
 );
+
+app.post("/auth/logout", (_req, res) => {
+  res.clearCookie(SESSION_COOKIE, { path: "/" });
+  res.json({ ok: true });
+});
 
 // ---------- Strava webhooks ----------
 app.get("/webhooks/strava", (req, res) => {
@@ -206,12 +220,25 @@ app.post(
 );
 
 // ---------- Read API for the dashboard ----------
+/**
+ * The demo athlete is public. A real account is visible only to the browser holding that
+ * account's signed session cookie; anyone else gets the same 404 as for an unknown user,
+ * so the response doesn't even reveal whether the account exists.
+ */
+function allowedUser(req: Request, requested: string): string | null {
+  if (requested === "demo") return requested;
+  return verifySession(readCookie(req.headers.cookie, SESSION_COOKIE), config.sessionSecret) === requested ? requested : null;
+}
 const userParam = (req: Request) => String(req.query.user ?? "demo");
 
 app.get(
   "/api/summary",
   wrap(async (req, res) => {
-    const userId = userParam(req);
+    const userId = allowedUser(req, userParam(req));
+    if (!userId) {
+      res.status(404).json({ error: "unknown user - run the simulator or connect Strava" });
+      return;
+    }
     const today = isoDate(new Date());
     const weekStart = addDays(today, -6);
     const [user, acts, wellness] = await Promise.all([
@@ -274,6 +301,11 @@ app.post(
   "/api/chat",
   wrap(async (req, res) => {
     const body = ChatBody.parse(req.body);
+    const chatUser = allowedUser(req, body.user);
+    if (!chatUser) {
+      res.status(404).json({ error: "unknown user" });
+      return;
+    }
     // Every question costs money, so limit each visitor and cap the total per day.
     const visitorWait = perVisitor.hit(req.ip ?? "unknown");
     const dayWait = visitorWait ? 0 : perDay.hit("all");
@@ -288,7 +320,7 @@ app.post(
         });
       return;
     }
-    const reply = await coach.reply(body.user, body.messages);
+    const reply = await coach.reply(chatUser, body.messages);
     res.json({ reply });
   }),
 );

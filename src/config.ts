@@ -16,6 +16,7 @@ export const config = {
   memoryStoreFile: process.env.MEMORY_STORE_FILE, // optional JSON persistence for local dev
   // Shared secret for Cloud Scheduler -> /jobs/*. Trimmed: secrets created from a shell often end in a newline.
   jobsToken: env("JOBS_TOKEN", "dev-jobs-token").trim(),
+  sessionSecret: env("SESSION_SECRET", "dev-session-secret").trim(), // signs the cookie that scopes a visitor to their own data
   simCooldownMs: Number(env("SIM_COOLDOWN_MS", "0")), // throttle the public /sim/run endpoint in production
   strava: {
     clientId: process.env.STRAVA_CLIENT_ID ?? "",
