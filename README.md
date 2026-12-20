@@ -23,17 +23,17 @@ over their own baseline, HRV down, short sleep. Each session in the table carrie
 weather at its start time.
 
 **2. Break it on purpose.**
-Real integrations fail. Tick any of the boxes in the header, click **Run simulator**, then
-open [`/api/health`](https://trainlens-55010716051.europe-west1.run.app/api/health) to see
-how the pipeline handled it:
+Real integrations fail. In the **Failure lab** card, pick failures, click **Run sync**, and
+the card shows how the pipeline handled them (raw numbers at
+[`/api/health`](https://trainlens-55010716051.europe-west1.run.app/api/health)):
 
-| Tick this | What the "API" does | What you should see |
+| Pick this | What the "API" does | What you should see |
 |---|---|---|
-| **duplicate webhooks** | Delivers every event twice | `duplicate: 32` in the run result, and still one copy of each session |
-| **429s** | Rate-limits the next requests | Requests wait for `Retry-After` and retry; nothing is lost |
-| **schema drift** | Renames the `distance` field without notice | Sessions go to `deadLetters` with a clear error; no bad data is saved |
+| **Duplicate webhooks** | Delivers every event twice | 32 duplicates dropped, and still one copy of each session |
+| **Rate limits (429)** | Rate-limits the next requests | 3 429s absorbed: requests wait for `Retry-After` and retry; nothing is lost |
+| **Schema change** | Renames the `distance` field without notice | "Bad data stopped": events go to the dead-letter queue with a clear error; no bad data is saved |
 
-The simulator can run once every 30 seconds.
+A sync can run once every 30 seconds.
 
 **3. Ask the coach.**
 Ask in plain language: *"Why do I feel tired this week?"*, *"Compare this week with last
@@ -92,4 +92,5 @@ npm install && cp .env.example .env && npm run dev   # http://localhost:8080
 npm test                                             # retries, dedupe, DLQ, token race, metrics
 ```
 
-Deployment notes: [docs/deploy.md](docs/deploy.md).
+Deployment notes: [docs/deploy.md](docs/deploy.md). UI tokens, type and components:
+[docs/design-system.md](docs/design-system.md).

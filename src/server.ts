@@ -5,7 +5,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
 import * as z from "zod";
 import { Coach } from "./agent/coach.js";
-import { findAnomalies, periodSummary, trainingLoad } from "./analytics/metrics.js";
+import { dailyLoads, findAnomalies, periodSummary, trainingLoad } from "./analytics/metrics.js";
 import { config } from "./config.js";
 import { createJobHandler } from "./ingest/pipeline.js";
 import { InProcessQueue } from "./ingest/queue.js";
@@ -224,7 +224,15 @@ app.get(
       return;
     }
     const inRange = (from: string, to: string) => acts.filter((a) => a.startTime.slice(0, 10) >= from && a.startTime.slice(0, 10) <= to);
+    // Daily load for the chart: 28 days shown, with a trailing 7-day average (needs 6 earlier days).
+    const daily = Object.entries(dailyLoads(acts, addDays(today, -33), today));
+    const loadHistory = daily.slice(6).map(([date, load], i) => ({
+      date,
+      load: Math.round(load),
+      avg7: Math.round(daily.slice(i, i + 7).reduce((s, [, v]) => s + v, 0) / 7),
+    }));
     res.json({
+      loadHistory,
       user: { id: user.id, displayName: user.displayName, stravaConnected: Boolean(user.stravaTokens) },
       thisWeek: periodSummary(inRange(weekStart, today)),
       lastWeek: periodSummary(inRange(addDays(weekStart, -7), addDays(today, -7))),
