@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>TrainLens</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --muted:#5f6b7a; --line:#e3e6ea; --accent:#2563eb; --warn:#b45309; --bad:#b91c1c; --ok:#15803d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  header { display:flex; align-items:center; gap:16px; padding:14px 24px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .sub { color:var(--muted); font-size:13px; }
+  header .actions { margin-left:auto; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  main { display:grid; grid-template-columns: 1fr 380px; gap:16px; padding:16px 24px; max-width:1280px; margin:0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:12px; margin-bottom:16px; }
+  .stat .v { font-size:24px; font-weight:600; font-variant-numeric: tabular-nums; }
+  .stat .d { color:var(--muted); font-size:13px; }
+  .zone-optimal { color:var(--ok); } .zone-caution { color:var(--warn); } .zone-high-risk { color:var(--bad); } .zone-detraining { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
+  td, th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); font-size:14px; }
+  th { color:var(--muted); font-weight:500; }
+  .anom { padding:6px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .anom b { color:var(--warn); }
+  button, select { font:inherit; padding:6px 12px; border-radius:6px; border:1px solid var(--line); background:var(--card); cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:disabled { opacity:.6; cursor:wait; }
+  label.f { font-size:13px; color:var(--muted); display:flex; gap:4px; align-items:center; }
+  #chat { display:flex; flex-direction:column; height: calc(100vh - 110px); position:sticky; top:16px; }
+  #log { flex:1; overflow:auto; display:flex; flex-direction:column; gap:10px; padding-right:4px; }
+  .msg { padding:8px 12px; border-radius:10px; max-width:92%; white-space:pre-wrap; }
+  .msg.user { align-self:flex-end; background:var(--accent); color:#fff; }
+  .msg.assistant { align-self:flex-start; background:#eef1f5; }
+  #chat form { display:flex; gap:8px; margin-top:10px; }
+  #chat input { flex:1; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:6px; }
+  .story { white-space:pre-wrap; }
+  .muted { color:var(--muted); }
+  pre { background:#f1f3f6; padding:8px; border-radius:6px; font-size:12px; overflow:auto; max-height:200px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>TrainLens</h1>
+    <div class="sub">Your training data, explained.</div>
+  </div>
+  <div class="actions">
+    <a href="/auth/strava"><button>Connect Strava</button></a>
+    <label class="f"><input type="checkbox" id="fDup" /> duplicate webhooks</label>
+    <label class="f"><input type="checkbox" id="fRate" /> 429s</label>
+    <label class="f"><input type="checkbox" id="fDrift" /> schema drift</label>
+    <button class="primary" id="runSim">Run simulator</button>
+  </div>
+</header>
+<main>
+  <section>
+    <div class="grid" id="stats"></div>
+    <div class="card" style="margin-bottom:16px"><h2>Today's story</h2><div id="story" class="story muted">No story yet.</div></div>
+    <div class="card" style="margin-bottom:16px"><h2>Signals this week</h2><div id="anomalies" class="muted">-</div></div>
+    <div class="card" style="margin-bottom:16px"><h2>Recent sessions</h2><table id="recent"></table></div>
+    <div class="card"><h2>Pipeline health</h2><div id="health" class="muted">-</div></div>
+  </section>
+  <aside class="card" id="chat">
+    <h2>Ask your coach</h2>
+    <div id="log"><div class="msg assistant">Ask me about your training: "Why do I feel tired this week?", "Compare this week with last week".</div></div>
+    <form id="ask"><input id="q" placeholder="Why is my resting heart rate up?" autocomplete="off" /><button class="primary">Send</button></form>
+  </aside>
+</main>
+<script>
+const user = new URLSearchParams(location.search).get("user") || "demo";
+const history = [];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+function delta(cur, prev, unit) {
+  if (!prev) return "";
+  const d = Math.round((cur - prev) * 10) / 10;
+  return `${d >= 0 ? "+" : ""}${d}${unit} vs last week`;
+}
+
+async function load() {
+  const r = await fetch(`/api/summary?user=${encodeURIComponent(user)}`);
+  if (!r.ok) { $("stats").innerHTML = `<div class="card muted">No data yet. Click <b>Run simulator</b> or connect Strava.</div>`; return; }
+  const s = await r.json();
+  const w = s.thisWeek, lw = s.lastWeek;
+  $("stats").innerHTML = [
+    ["Sessions (7d)", w.sessions, delta(w.sessions, lw.sessions, "")],
+    ["Distance (7d)", `${w.totalKm} km`, delta(w.totalKm, lw.totalKm, " km")],
+    ["Time (7d)", `${w.totalHours} h`, delta(w.totalHours, lw.totalHours, " h")],
+    ["Load ratio", `<span class="zone-${s.load.zone}">${s.load.ratio}</span>`, `${s.load.zone} (acute ${s.load.acuteDailyLoad} / chronic ${s.load.chronicDailyLoad})`],
+  ].map(([k, v, d]) => `<div class="card stat"><h2>${k}</h2><div class="v">${v}</div><div class="d">${esc(d)}</div></div>`).join("");
+  $("anomalies").innerHTML = s.anomalies.length
+    ? s.anomalies.map((a) => `<div class="anom"><b>${esc(a.kind)}</b> &middot; ${esc(a.date)}: ${esc(a.detail)}</div>`).join("")
+    : "Nothing unusual against your own baseline.";
+  $("recent").innerHTML = `<tr><th>Date</th><th>Session</th><th>km</th><th>min</th><th>avg HR</th><th>weather</th></tr>` +
+    s.recent.map((a) => `<tr><td>${a.startTime.slice(0, 10)}</td><td>${esc(a.name)}</td><td>${(a.distanceM / 1000).toFixed(1)}</td><td>${Math.round(a.durationSec / 60)}</td><td>${a.avgHr ?? "-"}</td><td>${a.weather ? `${Math.round(a.weather.tempC)}&deg;C` : "-"}</td></tr>`).join("");
+  if (s.story) { $("story").textContent = s.story.text; $("story").classList.remove("muted"); }
+  const h = await (await fetch("/api/health")).json();
+  $("health").innerHTML = `queue: processed ${h.queue.processed}, retried ${h.queue.retried}, dead-lettered ${h.queue.deadLettered}` +
+    (h.deadLetters.length ? `<pre>${esc(h.deadLetters.slice(0, 3).map((d) => `${d.failedAt} ${d.error}`).join("\n"))}</pre>` : "");
+}
+
+$("runSim").onclick = async () => {
+  const b = $("runSim"); b.disabled = true; b.textContent = "Running...";
+  const faults = { duplicateWebhooks: $("fDup").checked, rateLimitNext: $("fRate").checked ? 3 : 0, schemaDrift: $("fDrift").checked };
+  try {
+    const r = await fetch("/sim/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ days: 42, faults }) });
+    const out = await r.json();
+    console.log("simulator", out);
+    if (user !== "demo") location.search = "?user=demo"; else await load();
+  } finally { b.disabled = false; b.textContent = "Run simulator"; }
+};
+
+$("ask").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $("q").value.trim(); if (!q) return;
+  $("q").value = "";
+  history.push({ role: "user", content: q });
+  $("log").insertAdjacentHTML("beforeend", `<div class="msg user">${esc(q)}</div><div class="msg assistant muted" id="pending">Looking at your data...</div>`);
+  $("log").scrollTop = $("log").scrollHeight;
+  const r = await fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ user, messages: history }) });
+  const out = await r.json();
+  const text = r.ok ? out.reply : `Error: ${out.error}`;
+  if (r.ok) history.push({ role: "assistant", content: text }); else history.pop();
+  $("pending").outerHTML = `<div class="msg assistant">${esc(text)}</div>`;
+  $("log").scrollTop = $("log").scrollHeight;
+};
+
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+import "dotenv/config";
+
+function env(name: string, fallback?: string): string {
+  const value = process.env[name] ?? fallback;
+  if (value === undefined) throw new Error(`Missing required env var ${name}`);
+  return value;
+}
+
+export const config = {
+  port: Number(env("PORT", "8080")),
+  publicBaseUrl: env("PUBLIC_BASE_URL", "http://localhost:8080"),
+  store: env("STORE", "memory") as "memory" | "firestore",
+  memoryStoreFile: process.env.MEMORY_STORE_FILE, // optional JSON persistence for local dev
+  jobsToken: env("JOBS_TOKEN", "dev-jobs-token"), // shared secret for Cloud Scheduler -> /jobs/*
+  strava: {
+    clientId: process.env.STRAVA_CLIENT_ID ?? "",
+    clientSecret: process.env.STRAVA_CLIENT_SECRET ?? "",
+    verifyToken: env("STRAVA_VERIFY_TOKEN", "dev-verify-token"),
+    subscriptionId: process.env.STRAVA_SUBSCRIPTION_ID, // reject webhook events from other subscriptions
+    apiBase: env("STRAVA_API_BASE", "https://www.strava.com/api/v3"),
+    oauthBase: env("STRAVA_OAUTH_BASE", "https://www.strava.com/oauth"),
+  },
+  weather: {
+    forecastBase: env("OPEN_METEO_BASE", "https://api.open-meteo.com/v1"),
+    archiveBase: env("OPEN_METEO_ARCHIVE_BASE", "https://archive-api.open-meteo.com/v1"),
+  },
+  ai: {
+    model: "claude-opus-5-5",
+    effort: (process.env.AI_EFFORT ?? "medium") as "low" | "medium" | "high",
+  },
+};
