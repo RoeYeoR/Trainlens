@@ -12,6 +12,7 @@ import { InProcessQueue } from "./ingest/queue.js";
 import { RateLimiter } from "./lib/rateLimit.js";
 import { readCookie, SESSION_COOKIE, sessionValue, verifySession } from "./lib/session.js";
 import { addDays, isoDate, log, logError } from "./lib/util.js";
+import { demoFreshness } from "./providers/simulator/freshness.js";
 import { generateHistory, simState, simulatorRouter, type Faults } from "./providers/simulator/simulator.js";
 import { rateLimitState, StravaClient } from "./providers/strava/client.js";
 import { handleStravaEvent, type EventOutcome } from "./providers/strava/webhook.js";
@@ -154,6 +155,77 @@ const SimRun = z.object({
     .default({}),
 });
 
+// Syncs share the simulator's state, so they run one at a time.
+let lastSync: Promise<unknown> = Promise.resolve();
+function syncDemo(days: number, faults: Partial<Faults>) {
+  const run = lastSync.then(() => runDemoSync(days, faults));
+  lastSync = run.catch(() => undefined);
+  return run;
+}
+
+async function runDemoSync(days: number, faults: Partial<Faults>) {
+  const userId = "demo";
+  Object.assign(simState.faults, {
+    rateLimitNext: 0,
+    serverErrorNext: 0,
+    schemaDrift: false,
+    duplicateWebhooks: false,
+    expiredToken: true,
+    ...faults,
+  } satisfies Faults);
+  simState.activities.clear();
+  simState.calls = { ok: 0, rateLimited: 0, serverErrors: 0, tokenRefreshes: 0 };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  await store.upsertUser({
+    id: userId,
+    displayName: "Demo athlete",
+    stravaAthleteId: 1,
+    stravaTokens: {
+      accessToken: "sim-access-initial",
+      refreshToken: "sim-refresh-initial",
+      expiresAt: simState.faults.expiredToken ? nowSec - 60 : nowSec + 3600,
+    },
+    createdAt: new Date().toISOString(),
+  });
+
+  const history = generateHistory(userId, days);
+  for (const day of history.wellness) await queue.enqueue({ kind: "wellness.upsert", day });
+
+  // Each run acts like a fresh push subscription. Generated activities are deterministic, so
+  // without this the idempotency keys from the previous run would mark every event a duplicate.
+  const subscriptionId = Date.now() % 1_000_000_000;
+  const outcomes: Record<EventOutcome, number> = { queued: 0, duplicate: 0, ignored: 0, deauthorized: 0 };
+  for (const a of history.activities) {
+    simState.activities.set(a.id as number, a);
+    const event = {
+      object_type: "activity",
+      object_id: a.id,
+      aspect_type: "create",
+      owner_id: 1,
+      subscription_id: subscriptionId,
+      event_time: Math.floor(Date.parse(String(a.start_date)) / 1000) + 600,
+    };
+    const deliveries = simState.faults.duplicateWebhooks ? 2 : 1;
+    for (let i = 0; i < deliveries; i++) outcomes[await handleStravaEvent(event, { store, queue })]++;
+  }
+  await queue.drain();
+
+  // Generated IDs are reused on every run, but the number of sessions varies by weekday.
+  // Remove leftovers from an earlier, longer run so they don't show up as extra sessions.
+  const current = new Set(history.activities.map((a) => String(a.id)));
+  const from = `${history.wellness[0].date}T00:00:00.000Z`;
+  const stored = await store.listActivities(userId, from, `${addDays(isoDate(new Date()), 1)}T00:00:00.000Z`);
+  for (const a of stored) if (!current.has(a.externalId)) await store.deleteActivity(userId, a.id);
+
+  return {
+    generated: { activities: history.activities.length, wellnessDays: history.wellness.length },
+    webhookOutcomes: outcomes,
+    upstreamCalls: simState.calls,
+    queue: queue.stats,
+  };
+}
+
 let lastSimRun = 0;
 app.post(
   "/sim/run",
@@ -164,60 +236,11 @@ app.post(
       return;
     }
     lastSimRun = Date.now();
-    const userId = "demo";
-    Object.assign(simState.faults, {
-      rateLimitNext: 0,
-      serverErrorNext: 0,
-      schemaDrift: false,
-      duplicateWebhooks: false,
-      expiredToken: true,
-      ...faults,
-    } satisfies Faults);
-    simState.activities.clear();
-    simState.calls = { ok: 0, rateLimited: 0, serverErrors: 0, tokenRefreshes: 0 };
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    await store.upsertUser({
-      id: userId,
-      displayName: "Demo athlete",
-      stravaAthleteId: 1,
-      stravaTokens: {
-        accessToken: "sim-access-initial",
-        refreshToken: "sim-refresh-initial",
-        expiresAt: simState.faults.expiredToken ? nowSec - 60 : nowSec + 3600,
-      },
-      createdAt: new Date().toISOString(),
-    });
-
-    const history = generateHistory(userId, days);
-    for (const day of history.wellness) await queue.enqueue({ kind: "wellness.upsert", day });
-
-    // Each run acts like a fresh push subscription. Generated activities are deterministic, so
-    // without this the idempotency keys from the previous run would mark every event a duplicate.
-    const subscriptionId = Date.now() % 1_000_000_000;
-    const outcomes: Record<EventOutcome, number> = { queued: 0, duplicate: 0, ignored: 0, deauthorized: 0 };
-    for (const a of history.activities) {
-      simState.activities.set(a.id as number, a);
-      const event = {
-        object_type: "activity",
-        object_id: a.id,
-        aspect_type: "create",
-        owner_id: 1,
-        subscription_id: subscriptionId,
-        event_time: Math.floor(Date.parse(String(a.start_date)) / 1000) + 600,
-      };
-      const deliveries = simState.faults.duplicateWebhooks ? 2 : 1;
-      for (let i = 0; i < deliveries; i++) outcomes[await handleStravaEvent(event, { store, queue })]++;
-    }
-    await queue.drain();
-    res.json({
-      generated: { activities: history.activities.length, wellnessDays: history.wellness.length },
-      webhookOutcomes: outcomes,
-      upstreamCalls: simState.calls,
-      queue: queue.stats,
-    });
+    res.json(await syncDemo(days, faults));
   }),
 );
+
+const ensureFreshDemo = demoFreshness({ store, sync: () => syncDemo(42, {}) });
 
 // ---------- Read API for the dashboard ----------
 /**
@@ -239,6 +262,7 @@ app.get(
       res.status(404).json({ error: "unknown user - run the simulator or connect Strava" });
       return;
     }
+    if (userId === "demo") await ensureFreshDemo();
     const today = isoDate(new Date());
     const weekStart = addDays(today, -6);
     const [user, acts, wellness] = await Promise.all([
@@ -320,6 +344,7 @@ app.post(
         });
       return;
     }
+    if (chatUser === "demo") await ensureFreshDemo();
     const reply = await coach.reply(chatUser, body.messages);
     res.json({ reply });
   }),

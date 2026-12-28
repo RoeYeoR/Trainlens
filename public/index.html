@@ -47,6 +47,7 @@ a:hover { text-decoration: underline; }
 svg.i { width: 16px; height: 16px; flex: none; vertical-align: -3px; }
 
 /* ---------- Buttons & chips ---------- */
+[hidden] { display: none !important; } /* .btn sets display, which would override it */
 .btn { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; font: 500 14px var(--font);
   border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer;
   transition: background .15s, border-color .15s; white-space: nowrap; }
